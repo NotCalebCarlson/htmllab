@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Labyrinth Studio - Interactive Maze Generator & Solver</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              50: '#eef2ff',
+              500: '#6366f1',
+              600: '#4f46e5',
+              700: '#4338ca'
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col antialiased selection:bg-indigo-500 selection:text-white">
+
+  <!-- Top Navigation Header -->
+  <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur-md sticky top-0 z-40 px-4 lg:px-8 py-3.5 flex flex-wrap items-center justify-between gap-4">
+    <div class="flex items-center space-x-3">
+      <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 via-indigo-500 to-purple-500 flex items-center justify-center shadow-lg shadow-indigo-500/25 border border-indigo-400/30">
+        <i class="fa-solid fa-compass-drafting text-lg text-white"></i>
+      </div>
+      <div>
+        <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
+          Labyrinth Studio <span class="text-xs px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 font-medium">v2.5</span>
+        </h1>
+        <p class="text-xs text-slate-400">Algorithmic Maze Architecture & Interactive Explorer</p>
+      </div>
+    </div>
+
+    <!-- Quick Action / Status Bar -->
+    <div class="flex items-center gap-2.5">
+      <div id="statusBadge" class="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700/60 text-xs font-medium text-slate-300">
+        <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+        <span id="statusText">Ready</span>
+      </div>
+
+      <button id="quickRegenBtn" class="flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 active:scale-95 transition-all text-xs font-semibold shadow-md shadow-indigo-600/30 text-white">
+        <i class="fa-solid fa-arrows-rotate"></i>
+        <span>Generate</span>
+      </button>
+
+      <button id="playToggleBtn" class="flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 active:scale-95 transition-all text-xs font-semibold shadow-md shadow-emerald-600/30 text-white">
+        <i class="fa-solid fa-gamepad"></i>
+        <span id="playToggleText">Play Maze</span>
+      </button>
+
+      <div class="relative group">
+        <button class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/70 text-xs font-medium text-slate-200 transition">
+          <i class="fa-solid fa-download"></i>
+          <span>Export</span>
+          <i class="fa-solid fa-chevron-down text-[10px] text-slate-400"></i>
+        </button>
+        <div class="absolute right-0 mt-1 w-44 rounded-xl bg-slate-900 border border-slate-800 shadow-2xl p-1.5 hidden group-hover:block hover:block z-50">
+          <button id="exportPngBtn" class="w-full text-left px-3 py-2 rounded-lg text-xs hover:bg-slate-800 flex items-center justify-between text-slate-200">
+            <span>Raster (PNG)</span>
+            <span class="text-[10px] text-slate-500 uppercase font-semibold">Image</span>
+          </button>
+          <button id="exportSvgBtn" class="w-full text-left px-3 py-2 rounded-lg text-xs hover:bg-slate-800 flex items-center justify-between text-slate-200">
+            <span>Vector (SVG)</span>
+            <span class="text-[10px] text-indigo-400 uppercase font-semibold">Clean</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Layout Grid -->
+  <main class="flex-1 max-w-7xl w-full mx-auto p-4 md:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    
+    <!-- Controls Sidebar -->
+    <aside class="lg:col-span-4 space-y-5 bg-slate-900/60 border border-slate-800/80 p-5 rounded-2xl shadow-xl backdrop-blur-sm">
+      
+      <!-- Panel Header -->
+      <div class="flex items-center justify-between border-b border-slate-800/80 pb-3">
+        <div class="flex items-center gap-2 text-sm font-semibold text-white">
+          <i class="fa-solid fa-sliders text-indigo-400"></i>
+          <span>Configuration</span>
+        </div>
+        <button id="resetDefaultsBtn" class="text-[11px] text-slate-400 hover:text-indigo-400 transition">
+          Reset Defaults
+        </button>
+      </div>
+
+      <!-- Algorithm Select -->
+      <div>
+        <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">Algorithm</label>
+        <div class="grid grid-cols-3 gap-2">
+          <button type="button" data-algo="dfs" class="algo-btn px-2.5 py-2 rounded-xl text-xs font-semibold border transition text-center bg-indigo-600/20 text-indigo-300 border-indigo-500/50">
+            DFS / Backtrack
+          </button>
+          <button type="button" data-algo="kruskal" class="algo-btn px-2.5 py-2 rounded-xl text-xs font-semibold border transition text-center bg-slate-800/80 text-slate-300 border-slate-700/60 hover:border-slate-600">
+            Kruskal's
+          </button>
+          <button type="button" data-algo="prim" class="algo-btn px-2.5 py-2 rounded-xl text-xs font-semibold border transition text-center bg-slate-800/80 text-slate-300 border-slate-700/60 hover:border-slate-600">
+            Prim's
+          </button>
+        </div>
+        <p id="algoDescription" class="mt-2 text-[11px] text-slate-400 leading-relaxed italic bg-slate-950/40 p-2.5 rounded-lg border border-slate-800/60">
+          Recursive Backtracking: Yields deep paths with high branching complexity and long corridors.
+        </p>
+      </div>
+
+      <!-- Dimensions Control -->
+      <div class="space-y-3">
+        <div class="flex items-center justify-between">
+          <label class="text-xs font-semibold text-slate-300 uppercase tracking-wider">Dimensions</label>
+          <span id="gridDimensionsLabel" class="mono text-xs text-indigo-400 bg-indigo-500/10 px-2 py-0.5 rounded border border-indigo-500/20">25 × 25</span>
+        </div>
+        
+        <!-- Columns -->
+        <div class="space-y-1">
+          <div class="flex justify-between text-[11px] text-slate-400">
+            <span>Columns (X)</span>
+            <span id="colsVal" class="mono text-slate-200">25</span>
+          </div>
+          <input type="range" id="colsInput" min="5" max="61" step="2" value="25" class="w-full accent-indigo-500 bg-slate-800 h-1.5 rounded-lg cursor-pointer">
+        </div>
+
+        <!-- Rows -->
+        <div class="space-y-1">
+          <div class="flex justify-between text-[11px] text-slate-400">
+            <span>Rows (Y)</span>
+            <span id="rowsVal" class="mono text-slate-200">25</span>
+          </div>
+          <input type="range" id="rowsInput" min="5" max="61" step="2" value="25" class="w-full accent-indigo-500 bg-slate-800 h-1.5 rounded-lg cursor-pointer">
+        </div>
+
+        <!-- Cell Size Display / Zoom -->
+        <div class="space-y-1 pt-1">
+          <div class="flex justify-between text-[11px] text-slate-400">
+            <span>Cell Scale</span>
+            <span id="cellSizeVal" class="mono text-slate-200">20px</span>
+          </div>
+          <input type="range" id="cellSizeInput" min="10" max="44" step="2" value="20" class="w-full accent-indigo-500 bg-slate-800 h-1.5 rounded-lg cursor-pointer">
+        </div>
+      </div>
+
+      <!-- Aesthetics & Palettes -->
+      <div>
+        <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">Visual Theme</label>
+        <div class="grid grid-cols-2 gap-2" id="themeButtons">
+          <!-- Cyberpunk Neon -->
+          <button data-theme="neon" class="theme-btn active p-2 rounded-xl border border-indigo-500/50 bg-slate-800/80 flex items-center gap-2.5 text-left transition hover:scale-[1.02]">
+            <span class="w-4 h-4 rounded-full bg-fuchsia-500 border border-cyan-400 shadow-[0_0_8px_rgba(236,72,153,0.8)]"></span>
+            <span class="text-xs font-medium text-slate-200">Cyber Neon</span>
+          </button>
+          <!-- Classic Dark / White -->
+          <button data-theme="classic" class="theme-btn p-2 rounded-xl border border-slate-700/60 bg-slate-800/40 flex items-center gap-2.5 text-left transition hover:scale-[1.02]">
+            <span class="w-4 h-4 rounded-full bg-white border border-slate-400"></span>
+            <span class="text-xs font-medium text-slate-300">Mono Clean</span>
+          </button>
+          <!-- Forest Emerald -->
+          <button data-theme="forest" class="theme-btn p-2 rounded-xl border border-slate-700/60 bg-slate-800/40 flex items-center gap-2.5 text-left transition hover:scale-[1.02]">
+            <span class="w-4 h-4 rounded-full bg-emerald-500 border border-amber-300"></span>
+            <span class="text-xs font-medium text-slate-300">Emerald Pine</span>
+          </button>
+          <!-- Blueprint Blueprint -->
+          <button data-theme="blueprint" class="theme-btn p-2 rounded-xl border border-slate-700/60 bg-slate-800/40 flex items-center gap-2.5 text-left transition hover:scale-[1.02]">
+            <span class="w-4 h-4 rounded-full bg-sky-400 border border-blue-600"></span>
+            <span class="text-xs font-medium text-slate-300">Blueprint</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Animation & Speed -->
+      <div class="space-y-3">
+        <div class="flex items-center justify-between">
+          <label class="text-xs font-semibold text-slate-300 uppercase tracking-wider">Animation Mode</label>
+          <div class="flex items-center gap-2">
+            <input type="checkbox" id="animateToggle" checked class="w-4 h-4 rounded bg-slate-800 border-slate-700 text-indigo-600 focus:ring-indigo-500 cursor-pointer">
+            <label for="animateToggle" class="text-xs text-slate-300 select-none cursor-pointer">Animate</label>
+          </div>
+        </div>
+
+        <div id="speedControlGroup" class="space-y-1">
+          <div class="flex justify-between text-[11px] text-slate-400">
+            <span>Step Speed</span>
+            <span id="speedLabel" class="mono text-slate-200">Fast</span>
+          </div>
+          <input type="range" id="speedInput" min="1" max="5" step="1" value="4" class="w-full accent-indigo-500 bg-slate-800 h-1.5 rounded-lg cursor-pointer">
+          <div class="flex justify-between text-[9px] text-slate-500 px-0.5">
+            <span>Slow</span>
+            <span>Ultra</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Path Solver & Helpers -->
+      <div class="pt-2 border-t border-slate-800/80 space-y-2">
+        <label class="block text-xs font-semibold text-slate-300 uppercase tracking-wider">Solution Path</label>
+        <div class="grid grid-cols-2 gap-2">
+          <button id="toggleSolutionBtn" class="flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition">
+            <i class="fa-solid fa-route text-amber-400"></i>
+            <span id="solutionBtnText">Show Route</span>
+          </button>
+          <button id="regenerateSeedBtn" class="flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition">
+            <i class="fa-solid fa-dice text-purple-400"></i>
+            <span>New Random</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Maze Stats Banner -->
+      <div class="bg-slate-950/70 p-3 rounded-xl border border-slate-800/70 grid grid-cols-3 gap-2 text-center">
+        <div>
+          <span class="block text-[10px] text-slate-500 uppercase">Cells</span>
+          <span id="statCells" class="mono text-xs font-semibold text-slate-200">625</span>
+        </div>
+        <div>
+          <span class="block text-[10px] text-slate-500 uppercase">Path Steps</span>
+          <span id="statSteps" class="mono text-xs font-semibold text-indigo-400">--</span>
+        </div>
+        <div>
+          <span class="block text-[10px] text-slate-500 uppercase">Elapsed</span>
+          <span id="statTime" class="mono text-xs font-semibold text-emerald-400">0.0s</span>
+        </div>
+      </div>
+
+    </aside>
+
+    <!-- Interactive Canvas & Playground Area -->
+    <section class="lg:col-span-8 flex flex-col gap-4">
+      
+      <!-- Stage Container -->
+      <div class="relative bg-slate-900/60 border border-slate-800/80 rounded-2xl p-4 md:p-6 shadow-2xl flex flex-col items-center justify-center min-h-[520px] overflow-hidden">
+        
+        <!-- Live Play Overlay Indicator -->
+        <div id="gameplayBanner" class="absolute top-4 left-4 right-4 flex items-center justify-between pointer-events-none transition-opacity duration-300 opacity-0 z-20">
+          <div class="bg-emerald-500/10 border border-emerald-500/30 backdrop-blur-md px-3 py-1.5 rounded-xl flex items-center gap-2 shadow-lg">
+            <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping"></span>
+            <span class="text-xs font-semibold text-emerald-300">Play Mode Active</span>
+          </div>
+          <div class="bg-slate-900/90 border border-slate-800 backdrop-blur-md px-3 py-1.5 rounded-xl text-xs text-slate-300 flex items-center gap-3 shadow-lg">
+            <span>Moves: <strong id="playerMoveCount" class="mono text-white">0</strong></span>
+            <button id="resetPlayerPosBtn" class="pointer-events-auto text-[11px] text-slate-400 hover:text-white underline">Reset Pos</button>
+          </div>
+        </div>
+
+        <!-- Win Modal Dialog (In-Canvas) -->
+        <div id="winModal" class="hidden absolute inset-0 bg-slate-950/85 backdrop-blur-md z-30 flex items-center justify-center p-6 text-center animate-fade-in">
+          <div class="max-w-xs w-full bg-slate-900 border border-emerald-500/40 p-6 rounded-2xl shadow-2xl shadow-emerald-500/20 flex flex-col items-center">
+            <div class="w-14 h-14 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-2xl mb-3 border border-emerald-500/30">
+              <i class="fa-solid fa-trophy animate-bounce"></i>
+            </div>
+            <h3 class="text-lg font-bold text-white mb-1">Maze Solved!</h3>
+            <p class="text-xs text-slate-400 mb-4">You reached the destination with <span id="winMoveCount" class="text-emerald-400 font-bold">0</span> moves!</p>
+            <div class="flex gap-2 w-full">
+              <button id="winPlayAgainBtn" class="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-md transition">Play Again</button>
+              <button id="winNextMazeBtn" class="flex-1 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs border border-slate-700 transition">New Maze</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Scrollable Wrapper for Canvas -->
+        <div id="canvasViewport" class="w-full flex items-center justify-center overflow-auto max-h-[70vh] p-2 rounded-xl focus:outline-none" tabindex="0">
+          <canvas id="mazeCanvas" class="rounded-xl shadow-2xl transition-transform border border-slate-800/80"></canvas>
+        </div>
+
+        <!-- On-Screen Virtual D-Pad for Mobile & Touch -->
+        <div id="touchControls" class="mt-4 flex flex-col items-center gap-1.5 md:hidden">
+          <button id="btnUp" class="w-12 h-12 bg-slate-800 active:bg-indigo-600 text-slate-200 rounded-xl shadow-md flex items-center justify-center text-base border border-slate-700">
+            <i class="fa-solid fa-chevron-up"></i>
+          </button>
+          <div class="flex gap-2">
+            <button id="btnLeft" class="w-12 h-12 bg-slate-800 active:bg-indigo-600 text-slate-200 rounded-xl shadow-md flex items-center justify-center text-base border border-slate-700">
+              <i class="fa-solid fa-chevron-left"></i>
+            </button>
+            <button id="btnDown" class="w-12 h-12 bg-slate-800 active:bg-indigo-600 text-slate-200 rounded-xl shadow-md flex items-center justify-center text-base border border-slate-700">
+              <i class="fa-solid fa-chevron-down"></i>
+            </button>
+            <button id="btnRight" class="w-12 h-12 bg-slate-800 active:bg-indigo-600 text-slate-200 rounded-xl shadow-md flex items-center justify-center text-base border border-slate-700">
+              <i class="fa-solid fa-chevron-right"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Interactive Legend -->
+        <div class="mt-4 pt-3 border-t border-slate-800/60 w-full flex flex-wrap items-center justify-center gap-4 text-[11px] text-slate-400">
+          <div class="flex items-center gap-1.5">
+            <span class="w-3 h-3 rounded-full bg-emerald-500 shadow-sm"></span>
+            <span>Start (0,0)</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="w-3 h-3 rounded-full bg-rose-500 shadow-sm"></span>
+            <span>Goal (End)</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="w-3 h-3 rounded-full bg-cyan-400 shadow-sm"></span>
+            <span>Player (WASD / Arrows)</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="w-3 h-1.5 rounded-full bg-amber-400 shadow-sm"></span>
+            <span>Shortest Solution</span>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Quick Guidance & Instructions Card -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div class="bg-slate-900/40 border border-slate-800/80 p-3.5 rounded-xl">
+          <div class="flex items-center gap-2 text-indigo-400 text-xs font-bold mb-1">
+            <i class="fa-solid fa-wand-magic-sparkles"></i>
+            <span>1. Generate</span>
+          </div>
+          <p class="text-[11px] text-slate-400">
+            Pick an algorithm (Backtracking, Kruskal's, Prim's) and watch the generator carve paths or produce instantly.
+          </p>
+        </div>
+
+        <div class="bg-slate-900/40 border border-slate-800/80 p-3.5 rounded-xl">
+          <div class="flex items-center gap-2 text-emerald-400 text-xs font-bold mb-1">
+            <i class="fa-solid fa-gamepad"></i>
+            <span>2. Play & Solve</span>
+          </div>
+          <p class="text-[11px] text-slate-400">
+            Press <strong>Play Maze</strong> or hit arrow keys / WASD to navigate from the green node to the red goal.
+          </p>
+        </div>
+
+        <div class="bg-slate-900/40 border border-slate-800/80 p-3.5 rounded-xl">
+          <div class="flex items-center gap-2 text-purple-400 text-xs font-bold mb-1">
+            <i class="fa-solid fa-file-export"></i>
+            <span>3. Export Clean Vector</span>
+          </div>
+          <p class="text-[11px] text-slate-400">
+            Download crisp, lossless SVG files for print & laser cutting, or high-res PNG for graphics and social sharing.
+          </p>
+        </div>
+      </div>
+
+    </section>
+
+  </main>
+
+  <!-- Project Attribution & Course Footer -->
+  <footer class="mt-auto border-t border-slate-800/80 bg-slate-900/50 backdrop-blur-md px-4 lg:px-8 py-5 text-center text-xs text-slate-400">
+    <div class="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
+      <div class="flex items-center gap-2 flex-wrap justify-center sm:justify-start">
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-500/10 text-blue-400 border border-blue-500/20 font-semibold tracking-wide text-[11px]">
+          <i class="fa-solid fa-shield-halved text-[10px]"></i> CYBER 110
+        </span>
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-800 text-slate-300 border border-slate-700/60 font-semibold text-[11px]">
+          Brigham Young University (BYU)
+        </span>
+      </div>
+
+      <p class="text-slate-400 text-[11px] leading-relaxed">
+        This static web application was developed with the assistance of <span class="text-indigo-400 font-semibold">Gemini AI</span> as part of a course assignment for <span class="text-slate-200 font-medium">CYBER 110</span> at BYU.
+      </p>
+
+      <div class="flex items-center gap-1 text-[11px] text-slate-500">
+        <i class="fa-solid fa-code text-indigo-400"></i>
+        <span>Algorithmic Architecture</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Notification Toast Container -->
+  <div id="toast" class="fixed bottom-5 right-5 pointer-events-none transition-all duration-300 opacity-0 translate-y-3 z-50">
+    <div class="bg-slate-900 border border-slate-700 text-slate-200 text-xs px-4 py-2.5 rounded-xl shadow-2xl flex items-center gap-2.5">
+      <i id="toastIcon" class="fa-solid fa-circle-check text-emerald-400"></i>
+      <span id="toastMsg">Action completed successfully</span>
+    </div>
+  </div>
+
+  <script src="js/script.js"></script>
+</body>
+</html>
