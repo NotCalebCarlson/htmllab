@@ -1022,6 +1022,24 @@
 
     // --- Generation Execution Coordinator ---
     function generateMaze(options = {}) {
+      const generatorFactories = {
+        dfs: generateDFS,
+        kruskal: generateKruskal,
+        prim: generatePrim,
+        growing: generateGrowingHall
+      };
+      const generatorFactory = Object.hasOwn(generatorFactories, state.algo)
+        ? generatorFactories[state.algo]
+        : null;
+      if (!generatorFactory) {
+        if (state.animationTimer) cancelAnimationFrame(state.animationTimer);
+        state.animationTimer = null;
+        state.isGenerating = false;
+        updateStatus('Generation failed', 'bg-rose-400');
+        showToast(`Unsupported maze algorithm: ${String(state.algo)}`, true);
+        return;
+      }
+
       if (state.animationTimer) {
         cancelAnimationFrame(state.animationTimer);
         state.animationTimer = null;
@@ -1048,11 +1066,7 @@
       state.grid = initGrid(state.gridCols, state.gridRows);
 
       // Setup algorithm generator
-      let generator;
-      if (state.algo === 'dfs') generator = generateDFS();
-      else if (state.algo === 'kruskal') generator = generateKruskal();
-      else if (state.algo === 'prim') generator = generatePrim();
-      else if (state.algo === 'growing') generator = generateGrowingHall();
+      const generator = generatorFactory();
 
       updateStatus("Generating maze...", "bg-indigo-400");
 
@@ -1439,6 +1453,10 @@
     }
 
     function selectAlgorithm(algo) {
+      if (!Object.hasOwn(algoDescriptions, algo)) {
+        showToast(`Unsupported maze algorithm: ${String(algo)}`, true);
+        return false;
+      }
       state.algo = algo;
       document.querySelectorAll('.algo-btn').forEach(btn => {
         const selected = btn.getAttribute('data-algo') === algo;
@@ -1448,6 +1466,7 @@
       });
       algoDescription.textContent = algoDescriptions[algo];
       document.getElementById('growingHallControls').classList.toggle('hidden', algo !== 'growing');
+      return true;
     }
 
     function selectTheme(theme) {
@@ -1584,7 +1603,7 @@
 
     document.querySelectorAll('.algo-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
-        selectAlgorithm(e.currentTarget.getAttribute('data-algo'));
+        if (!selectAlgorithm(e.currentTarget.getAttribute('data-algo'))) return;
         generateMaze();
       });
     });
