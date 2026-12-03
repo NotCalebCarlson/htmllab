@@ -62,11 +62,27 @@
     const state = {
       cols: 25,
       rows: 25,
+      gridCols: 25,
+      gridRows: 25,
       cellSize: 20,
       algo: 'dfs',
       theme: 'neon',
       animated: true,
       speedLevel: 4, // 1 to 5
+      growingWeights: {
+        forward: 10,
+        left: 2,
+        right: 1,
+        teeRight: 1,
+        teeLeft: 1,
+        tee: 1,
+        cross: 1,
+        dead: 1
+      },
+      minimumPathLength: 100,
+      allowOrphans: false,
+      currentSeed: null,
+      random: Math.random,
       grid: [],
       isGenerating: false,
       animationTimer: null,
@@ -84,6 +100,7 @@
     // --- DOM Elements ---
     const canvas = document.getElementById('mazeCanvas');
     const ctx = canvas.getContext('2d');
+    const mazeSvg = document.getElementById('mazeSvg');
     const colsInput = document.getElementById('colsInput');
     const rowsInput = document.getElementById('rowsInput');
     const cellSizeInput = document.getElementById('cellSizeInput');
@@ -112,6 +129,13 @@
     const statCells = document.getElementById('statCells');
     const statSteps = document.getElementById('statSteps');
     const statTime = document.getElementById('statTime');
+    const startLegend = document.getElementById('startLegend');
+    const currentSeedValue = document.getElementById('currentSeedValue');
+    const mazeNameInput = document.getElementById('mazeNameInput');
+    const saveMazeBtn = document.getElementById('saveMazeBtn');
+    const savedMazeSelect = document.getElementById('savedMazeSelect');
+    const loadMazeBtn = document.getElementById('loadMazeBtn');
+    const deleteMazeBtn = document.getElementById('deleteMazeBtn');
     const exportPngBtn = document.getElementById('exportPngBtn');
     const exportSvgBtn = document.getElementById('exportSvgBtn');
     const resetDefaultsBtn = document.getElementById('resetDefaultsBtn');
@@ -131,6 +155,69 @@
       }
     }
 
+    function getMazeEndpoints() {
+      // Growing Hall keeps a one-cell outer wall; the other algorithms use corner cells.
+      if (state.algo === 'growing') {
+        return {
+          start: { x: 1, y: 1 },
+          end: { x: state.gridCols - 2, y: state.gridRows - 2 }
+        };
+      }
+      return {
+        start: { x: 0, y: 0 },
+        end: { x: state.gridCols - 1, y: state.gridRows - 1 }
+      };
+    }
+
+    function updateGridDimensions() {
+      // Its lattice alternates wall and hall cells, so each UI cell expands to two plus one.
+      state.gridCols = state.algo === 'growing' ? state.cols * 2 + 1 : state.cols;
+      state.gridRows = state.algo === 'growing' ? state.rows * 2 + 1 : state.rows;
+    }
+
+    function createSeededRandom(seed) {
+      // Reusing a seed reproduces the same choices across maze generations.
+      let value = seed >>> 0;
+      return function () {
+        value += 0x6D2B79F5;
+        let result = value;
+        result = Math.imul(result ^ (result >>> 15), result | 1);
+        result ^= result + Math.imul(result ^ (result >>> 7), result | 61);
+        return ((result ^ (result >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    function createRandomSeed() {
+      if (window.crypto?.getRandomValues) {
+        return window.crypto.getRandomValues(new Uint32Array(1))[0];
+      }
+      return (Date.now() ^ Math.floor(Math.random() * 0x100000000)) >>> 0;
+    }
+
+    function getGridMetrics() {
+      const cols = state.gridCols;
+      const rows = state.gridRows;
+      const sz = state.cellSize;
+      // Keep Growing Hall's thin-wall/thick-hall pattern within the requested canvas size.
+      const wallWidth = (state.cols * sz) / (11 * state.cols + 1);
+      const wallHeight = (state.rows * sz) / (11 * state.rows + 1);
+      const colWidths = Array.from({ length: cols }, (_, c) =>
+        state.algo === 'growing' ? (c % 2 === 0 ? wallWidth : wallWidth * 10) : sz
+      );
+      const rowHeights = Array.from({ length: rows }, (_, r) =>
+        state.algo === 'growing' ? (r % 2 === 0 ? wallHeight : wallHeight * 10) : sz
+      );
+      const xPositions = [0];
+      const yPositions = [0];
+      for (const width of colWidths) xPositions.push(xPositions[xPositions.length - 1] + width);
+      for (const height of rowHeights) yPositions.push(yPositions[yPositions.length - 1] + height);
+      return {
+        cols, rows, colWidths, rowHeights, xPositions, yPositions,
+        width: Math.round(xPositions[cols]),
+        height: Math.round(yPositions[rows])
+      };
+    }
+
     // --- Initialize Grid ---
     function initGrid(cols, rows) {
       const grid = [];
@@ -145,7 +232,7 @@
     }
 
     function index(c, r) {
-      if (c < 0 || r < 0 || c >= state.cols || r >= state.rows) return null;
+      if (c < 0 || r < 0 || c >= state.gridCols || r >= state.gridRows) return null;
       return state.grid[r][c];
     }
 
@@ -177,6 +264,7 @@
       }
       find(i) {
         if (this.parent[i] === i) return i;
+        // Flatten the tree during lookup to speed up later connectivity checks.
         this.parent[i] = this.find(this.parent[i]);
         return this.parent[i];
       }
@@ -217,7 +305,7 @@
         }
 
         if (neighbors.length > 0) {
-          const next = neighbors[Math.floor(Math.random() * neighbors.length)];
+          const next = neighbors[Math.floor(state.random() * neighbors.length)];
           removeWalls(curr, next);
           next.visited = true;
           stack.push(next);
@@ -232,8 +320,8 @@
     // 2. Randomized Kruskal's Generator
     function* generateKruskal() {
       const edges = [];
-      const cols = state.cols;
-      const rows = state.rows;
+      const cols = state.gridCols;
+      const rows = state.gridRows;
       const ds = new DisjointSet(cols * rows);
 
       for (let r = 0; r < rows; r++) {
@@ -245,7 +333,7 @@
 
       // Shuffle edges
       for (let i = edges.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
+        const j = Math.floor(state.random() * (i + 1));
         [edges[i], edges[j]] = [edges[j], edges[i]];
       }
 
@@ -273,8 +361,8 @@
 
     // 3. Randomized Prim's Generator
     function* generatePrim() {
-      const cols = state.cols;
-      const rows = state.rows;
+      const cols = state.gridCols;
+      const rows = state.gridRows;
       const frontier = [];
 
       const start = state.grid[0][0];
@@ -298,7 +386,7 @@
       addFrontier(start);
 
       while (frontier.length > 0) {
-        const randIdx = Math.floor(Math.random() * frontier.length);
+        const randIdx = Math.floor(state.random() * frontier.length);
         const { cell, from } = frontier.splice(randIdx, 1)[0];
 
         if (!cell.visited) {
@@ -310,18 +398,406 @@
       }
     }
 
+    // 4. Growing Hall Generator: direct browser-side translation of maze_solver.py.
+    function* generateGrowingHall() {
+      const width = state.gridCols;
+      const height = state.gridRows;
+      const makeCell = (x, y) => ({
+        coord: [x, y],
+        pathLength: null,
+        type: null,
+        wallRef: null
+      });
+      // This reference maze uses [x][y], unlike the renderer's [row][column] grid.
+      const maze = Array.from({ length: width }, (_, x) =>
+        Array.from({ length: height }, (_, y) => makeCell(x, y))
+      );
+      let nextWallId = 0;
+
+      function makeWall(coordinate = null, isMaster = false) {
+        return {
+          id: ++nextWallId,
+          isMaster,
+          siblingCells: coordinate ? [coordinate] : []
+        };
+      }
+
+      function mergeWalls(target, other) {
+        // Merge smaller wall groups into larger ones while keeping cell references current.
+        if (target.siblingCells.length < other.siblingCells.length) {
+          mergeWalls(other, target);
+          return;
+        }
+        if (target === other) throw new Error('Maze wall merged into itself.');
+        if (target.isMaster && other.isMaster) {
+          throw new Error('The two master maze walls cannot be merged.');
+        }
+        if (other.isMaster) target.isMaster = true;
+        for (const [x, y] of other.siblingCells) {
+          target.siblingCells.push([x, y]);
+          maze[x][y].wallRef = target;
+        }
+      }
+
+      function getWindow(x, y) {
+        // Shape checks use a 3x3 neighborhood oriented in the hall's travel direction.
+        return [
+          maze[x - 1].slice(y - 1, y + 2),
+          maze[x].slice(y - 1, y + 2),
+          maze[x + 1].slice(y - 1, y + 2)
+        ];
+      }
+
+      function rotateWindow(window, rotations) {
+        for (let turn = 0; turn < rotations; turn++) {
+          window = [
+            [window[0][2], window[1][2], window[2][2]],
+            [window[0][1], window[1][1], window[2][1]],
+            [window[0][0], window[1][0], window[2][0]]
+          ];
+        }
+        return window;
+      }
+
+      function sameWallOrMasters(a, b) {
+        // A shared wall group signals a closure that could trap or reconnect a hall.
+        return a.wallRef === b.wallRef ||
+          Boolean(a.wallRef && b.wallRef && a.wallRef.isMaster && b.wallRef.isMaster);
+      }
+
+      function canGoForward(w) {
+        if (w[1][0].type === 'Wall') return false;
+        if (w[2][1].type !== 'Wall' && sameWallOrMasters(w[2][2], w[2][0])) return false;
+        if (w[0][1].type !== 'Wall' && sameWallOrMasters(w[0][2], w[0][0])) return false;
+        return true;
+      }
+
+      function canGoRight(w) {
+        if (w[2][1].type === 'Wall') return false;
+        if (w[1][0].type !== 'Wall' && sameWallOrMasters(w[0][0], w[2][0])) return false;
+        if (w[0][1].type !== 'Wall' && sameWallOrMasters(w[0][2], w[0][0])) return false;
+        if ((w[0][1].type !== 'Wall' || w[1][0].type !== 'Wall') &&
+            sameWallOrMasters(w[0][2], w[2][0])) return false;
+        return true;
+      }
+
+      function canGoLeft(w) {
+        if (w[0][1].type === 'Wall') return false;
+        if (w[1][0].type !== 'Wall' && sameWallOrMasters(w[0][0], w[2][0])) return false;
+        if (w[2][1].type !== 'Wall' && sameWallOrMasters(w[2][2], w[2][0])) return false;
+        if ((w[1][0].type !== 'Wall' || w[2][1].type !== 'Wall') &&
+            sameWallOrMasters(w[0][0], w[2][2])) return false;
+        return true;
+      }
+
+      function canGoTeeRight(w) {
+        return w[1][0].type !== 'Wall' && w[2][1].type !== 'Wall' &&
+          (w[0][1].type === 'Wall' || !sameWallOrMasters(w[0][0], w[0][2]));
+      }
+
+      function canGoTeeLeft(w) {
+        return w[1][0].type !== 'Wall' && w[0][1].type !== 'Wall' &&
+          (w[2][1].type === 'Wall' || !sameWallOrMasters(w[2][0], w[2][2]));
+      }
+
+      function canGoTee(w) {
+        return w[0][1].type !== 'Wall' && w[2][1].type !== 'Wall' &&
+          (w[1][0].type === 'Wall' || !sameWallOrMasters(w[0][0], w[2][0]));
+      }
+
+      function canGoCross(w) {
+        return w[1][0].type !== 'Wall' &&
+          w[0][1].type !== 'Wall' && w[2][1].type !== 'Wall';
+      }
+
+      function canGoDead(w) {
+        if (w[0][1].type !== 'Wall' && sameWallOrMasters(w[0][0], w[0][2])) return false;
+        if (w[1][0].type !== 'Wall' && sameWallOrMasters(w[0][0], w[2][0])) return false;
+        if (w[2][1].type !== 'Wall' && sameWallOrMasters(w[2][0], w[2][2])) return false;
+        if ((w[0][1].type !== 'Wall' || w[1][0].type !== 'Wall' || w[2][1].type !== 'Wall') &&
+            (w[0][2].wallRef === w[2][2].wallRef ||
+             [w[0][2], w[2][2], w[0][0], w[2][0]].filter(cell => cell.wallRef?.isMaster).length >= 2)) {
+          return false;
+        }
+        return true;
+      }
+
+      function createChoicePriorities() {
+        const remaining = [
+          ['Forward', state.growingWeights.forward],
+          ['Left', state.growingWeights.left],
+          ['Right', state.growingWeights.right],
+          ['Tee Right', state.growingWeights.teeRight],
+          ['Tee Left', state.growingWeights.teeLeft],
+          ['Tee', state.growingWeights.tee],
+          ['Cross', state.growingWeights.cross],
+          ['Dead', state.growingWeights.dead]
+        ].filter(([, weight]) => weight > 0);
+        const priorities = [];
+
+        // Build a weighted random ordering so blocked choices can fall through to the next.
+        while (remaining.length > 0) {
+          const spread = remaining.reduce((sum, [, weight]) => sum + weight, 0);
+          let pick = state.random() * spread;
+          let pointer = 0;
+          while (pointer < remaining.length - 1 && pick >= remaining[pointer][1]) {
+            pick -= remaining[pointer][1];
+            pointer++;
+          }
+          priorities.push(remaining[pointer][0]);
+          remaining.splice(pointer, 1);
+        }
+        return priorities;
+      }
+
+      function getRotation(center, edge) {
+        // Rotation values match the quarter-turns applied by rotateWindow above.
+        const xDiff = edge.coord[0] - center.coord[0];
+        const yDiff = edge.coord[1] - center.coord[1];
+        if (yDiff === 1) return 2;
+        if (xDiff === -1) return 1;
+        if (xDiff === 1) return 3;
+        if (yDiff === -1) return 0;
+        throw new Error('Unable to determine maze hallway direction.');
+      }
+
+      function mergeIntoWall(w, x, y, adjacentA, adjacentB) {
+        const cell = w[x][y];
+        if (cell.type === 'Wall') return;
+        cell.type = 'Wall';
+        cell.wallRef = makeWall(cell.coord);
+        mergeWalls(w[adjacentA[0]][adjacentA[1]].wallRef, cell.wallRef);
+        mergeWalls(cell.wallRef, w[adjacentB[0]][adjacentB[1]].wallRef);
+      }
+
+      function syncMazeToGrid(centerX = null, centerY = null) {
+        // Copy only the changed neighborhood during animation; do a full sync at completion.
+        const minX = centerX === null ? 0 : Math.max(0, centerX - 2);
+        const maxX = centerX === null ? state.gridCols : Math.min(state.gridCols, centerX + 3);
+        const minY = centerY === null ? 0 : Math.max(0, centerY - 2);
+        const maxY = centerY === null ? state.gridRows : Math.min(state.gridRows, centerY + 3);
+
+        for (let x = minX; x < maxX; x++) {
+          for (let y = minY; y < maxY; y++) {
+            const cell = state.grid[y][x];
+            const refCell = x < width && y < height ? maze[x][y] : null;
+            cell.visited = Boolean(refCell &&
+              ['Hall', 'Start', 'End'].includes(refCell.type));
+            cell.walls = [true, true, true, true];
+            for (const [dx, dy, wall] of [
+              [0, -1, 0], [1, 0, 1], [0, 1, 2], [-1, 0, 3]
+            ]) {
+              const neighbor = index(x + dx, y + dy);
+              if (neighbor) neighbor.walls[(wall + 2) % 4] = true;
+            }
+          }
+        }
+        for (let y = minY; y < maxY; y++) {
+          for (let x = minX; x < maxX; x++) {
+            const cell = state.grid[y][x];
+            if (!cell.visited) continue;
+            for (const [dx, dy, wall] of [
+              [0, -1, 0], [1, 0, 1], [0, 1, 2], [-1, 0, 3]
+            ]) {
+              const neighbor = index(x + dx, y + dy);
+              if (!neighbor?.visited) continue;
+              cell.walls[wall] = false;
+              neighbor.walls[(wall + 2) % 4] = false;
+            }
+          }
+        }
+      }
+
+      // Boundary wall groups identify the two seeded fronts and anchor orphan cleanup.
+      const masterWalls = [makeWall(null, true), makeWall(null, true)];
+      const topWall = masterWalls[1];
+      const bottomWall = masterWalls[0];
+      for (let x = 0; x < width; x++) {
+        maze[x][0].type = 'Wall';
+        maze[x][0].wallRef = topWall;
+        topWall.siblingCells.push([x, 0]);
+        maze[x][height - 1].type = 'Wall';
+        maze[x][height - 1].wallRef = bottomWall;
+        bottomWall.siblingCells.push([x, height - 1]);
+      }
+      for (let y = 0; y < height - 2; y++) {
+        maze[0][y + 1].type = 'Wall';
+        maze[0][y + 1].wallRef = bottomWall;
+        bottomWall.siblingCells.push([0, y + 1]);
+        maze[width - 1][y + 1].type = 'Wall';
+        maze[width - 1][y + 1].wallRef = topWall;
+        topWall.siblingCells.push([width - 1, y + 1]);
+      }
+      for (let y = 0; y < (height - 3) / 2; y++) {
+        for (let x = 0; x < (width - 3) / 2; x++) {
+          const px = x * 2 + 2;
+          const py = y * 2 + 2;
+          maze[px][py].type = 'Wall';
+          maze[px][py].wallRef = makeWall(maze[px][py].coord);
+        }
+      }
+
+      maze[1][1].type = 'Start';
+      maze[1][1].pathLength = 1;
+      maze[width - 2][height - 2].type = 'End';
+      maze[width - 2][height - 2].pathLength = 1;
+      // A FIFO queue lets both endpoint fronts and any later branches grow in turn.
+      const growingHalls = [[1, 1, 3], [width - 2, height - 2, 1]];
+
+      while (growingHalls.length > 0) {
+        const [x, y, rotation] = growingHalls.shift();
+        let w = rotateWindow(getWindow(x, y), rotation);
+        if (w[1][1].type === 'Hall') continue;
+        if (w[1][1].type !== 'Start' && w[1][1].type !== 'End') w[1][1].type = 'Hall';
+
+        let priorities = createChoicePriorities();
+        const allowed = {
+          Forward: canGoForward(w),
+          Right: canGoRight(w),
+          Left: canGoLeft(w),
+          'Tee Right': canGoTeeRight(w),
+          'Tee Left': canGoTeeLeft(w),
+          Tee: canGoTee(w),
+          Cross: canGoCross(w),
+          Dead: canGoDead(w)
+        };
+        priorities = priorities.filter(choice => allowed[choice]);
+
+        const currentPathLength = w[1][1].pathLength;
+        if (currentPathLength < state.minimumPathLength &&
+            priorities.some(choice => ['Forward', 'Right', 'Left'].includes(choice))) {
+          // Favor straight turns until the minimum length, postponing branch shapes.
+          priorities = priorities.filter(choice =>
+            !['Tee Right', 'Tee Left', 'Tee', 'Cross', 'Dead'].includes(choice)
+          );
+        }
+        if (priorities.length === 0) continue;
+
+        const choice = priorities[0];
+        let continuations = [];
+        // Each shape opens a different set of neighboring cells and queues its new fronts.
+        switch (choice) {
+          case 'Forward':
+            mergeIntoWall(w, 0, 1, [0, 0], [0, 2]);
+            mergeIntoWall(w, 2, 1, [2, 0], [2, 2]);
+            continuations = ['Forward'];
+            w[1][0].pathLength = currentPathLength + 1;
+            w[1][0].type = 'Hall';
+            break;
+          case 'Right':
+            mergeIntoWall(w, 0, 1, [0, 0], [0, 2]);
+            mergeIntoWall(w, 1, 0, [0, 0], [2, 0]);
+            continuations = ['Right'];
+            w[2][1].pathLength = currentPathLength + 1;
+            w[2][1].type = 'Hall';
+            break;
+          case 'Left':
+            mergeIntoWall(w, 2, 1, [2, 0], [2, 2]);
+            mergeIntoWall(w, 1, 0, [0, 0], [2, 0]);
+            continuations = ['Left'];
+            w[0][1].pathLength = currentPathLength + 1;
+            w[0][1].type = 'Hall';
+            break;
+          case 'Tee Right':
+            mergeIntoWall(w, 0, 1, [0, 0], [0, 2]);
+            continuations = ['Right', 'Forward'];
+            w[1][0].pathLength = 0;
+            w[2][1].pathLength = 0;
+            w[1][0].type = 'Hall';
+            w[2][1].type = 'Hall';
+            break;
+          case 'Tee Left':
+            mergeIntoWall(w, 2, 1, [2, 0], [2, 2]);
+            continuations = ['Left', 'Forward'];
+            w[1][0].pathLength = 0;
+            w[0][1].pathLength = 0;
+            w[1][0].type = 'Hall';
+            w[0][1].type = 'Hall';
+            break;
+          case 'Tee':
+            mergeIntoWall(w, 1, 0, [0, 0], [2, 0]);
+            continuations = ['Left', 'Right'];
+            w[0][1].pathLength = 0;
+            w[2][1].pathLength = 0;
+            w[0][1].type = 'Hall';
+            w[2][1].type = 'Hall';
+            break;
+          case 'Cross':
+            continuations = ['Right', 'Left', 'Forward'];
+            w[1][0].pathLength = 0;
+            w[0][1].pathLength = 0;
+            w[2][1].pathLength = 0;
+            w[1][0].type = 'Hall';
+            w[0][1].type = 'Hall';
+            w[2][1].type = 'Hall';
+            break;
+          case 'Dead':
+            mergeIntoWall(w, 2, 1, [2, 0], [2, 2]);
+            mergeIntoWall(w, 0, 1, [0, 0], [0, 2]);
+            mergeIntoWall(w, 1, 0, [0, 0], [2, 0]);
+            break;
+        }
+
+        const center = w[1][1];
+        for (const continuation of continuations) {
+          let edge;
+          if (continuation === 'Forward') edge = w[1][0];
+          else if (continuation === 'Right') edge = w[2][1];
+          else edge = w[0][1];
+          const nextX = edge.coord[0] - (center.coord[0] - edge.coord[0]);
+          const nextY = edge.coord[1] - (center.coord[1] - edge.coord[1]);
+          const next = maze[nextX][nextY];
+          next.pathLength = edge.pathLength + 1;
+          growingHalls.push([nextX, nextY, getRotation(center, edge)]);
+        }
+        syncMazeToGrid(center.coord[0], center.coord[1]);
+        // Return every queued front so the animation shows each active path head.
+        yield {
+          current: state.grid[center.coord[1]][center.coord[0]],
+          heads: growingHalls.map(([headX, headY]) => state.grid[headY][headX])
+        };
+      }
+
+      if (!state.allowOrphans) {
+        // Join leftover wall components to the main boundary groups to avoid isolated areas.
+        const masterIds = [maze[0][1].wallRef.id, maze[0][0].wallRef.id];
+        for (let x = 2; x < width - 1; x += 2) {
+          for (let y = 2; y < height - 1; y += 2) {
+            const cell = maze[x][y];
+            if (masterIds.includes(cell.wallRef.id)) continue;
+            const options = [
+              [maze[x + 1][y], maze[x + 2][y]],
+              [maze[x - 1][y], maze[x - 2][y]],
+              [maze[x][y + 1], maze[x][y + 2]],
+              [maze[x][y - 1], maze[x][y - 2]]
+            ].filter(([, target]) => masterIds.includes(target.wallRef?.id));
+            if (options.length === 0) continue;
+            const [connector, target] = options[Math.floor(state.random() * options.length)];
+            connector.type = 'Wall';
+            if (!connector.wallRef) connector.wallRef = makeWall(connector.coord);
+            mergeWalls(connector.wallRef, target.wallRef);
+            mergeWalls(cell.wallRef, connector.wallRef);
+          }
+        }
+      }
+
+      syncMazeToGrid();
+    }
+
     // --- Shortest Path Solver (Breadth-First Search) ---
     function solveBFS() {
-      const cols = state.cols;
-      const rows = state.rows;
-      const start = state.grid[0][0];
-      const target = state.grid[rows - 1][cols - 1];
+      const cols = state.gridCols;
+      const rows = state.gridRows;
+      const endpoints = getMazeEndpoints();
+      const start = state.grid[endpoints.start.y][endpoints.start.x];
+      const target = state.grid[endpoints.end.y][endpoints.end.x];
 
+      // Breadth-first traversal finds a shortest route because every move costs one cell.
       const queue = [start];
       const visited = new Set();
       const parentMap = new Map();
 
-      visited.add(`0,0`);
+      visited.add(`${start.c},${start.r}`);
 
       while (queue.length > 0) {
         const curr = queue.shift();
@@ -370,7 +846,7 @@
       let currCell = target;
       while (currCell) {
         path.push({ c: currCell.c, r: currCell.r });
-        if (currCell.c === 0 && currCell.r === 0) break;
+        if (currCell.c === start.c && currCell.r === start.r) break;
         currCell = parentMap.get(`${currCell.c},${currCell.r}`);
       }
 
@@ -381,8 +857,19 @@
     function draw(highlightCell = null) {
       const theme = THEMES[state.theme];
       const sz = state.cellSize;
-      const w = state.cols * sz;
-      const h = state.rows * sz;
+      const metrics = getGridMetrics();
+      const { cols, rows, colWidths, rowHeights, xPositions, yPositions } = metrics;
+      const w = metrics.width;
+      const h = metrics.height;
+
+      if (state.algo === 'growing') {
+        canvas.hidden = true;
+        mazeSvg.classList.remove('hidden');
+        renderGrowingSvg(highlightCell);
+        return;
+      }
+      canvas.hidden = false;
+      mazeSvg.classList.add('hidden');
 
       // Match canvas coordinate system
       if (canvas.width !== w || canvas.height !== h) {
@@ -394,16 +881,17 @@
       ctx.fillStyle = theme.bg;
       ctx.fillRect(0, 0, w, h);
 
-      // Draw Cells & Floor
-      for (let r = 0; r < state.rows; r++) {
-        for (let c = 0; c < state.cols; c++) {
-          const cell = state.grid[r][c];
-          const x = c * sz;
-          const y = r * sz;
-
-          if (cell.visited) {
-            ctx.fillStyle = theme.visited;
-            ctx.fillRect(x, y, sz, sz);
+      // Draw Growing Hall walls; other algorithms use the background as their floor.
+      if (state.algo === 'growing') {
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const cell = state.grid[r][c];
+            const x = xPositions[c];
+            const y = yPositions[r];
+            if (!cell.visited) {
+              ctx.fillStyle = theme.wall;
+              ctx.fillRect(x, y, colWidths[c], rowHeights[r]);
+            }
           }
         }
       }
@@ -416,8 +904,8 @@
         ctx.lineJoin = 'round';
         ctx.beginPath();
         state.solutionPath.forEach((pt, idx) => {
-          const px = pt.c * sz + sz / 2;
-          const py = pt.r * sz + sz / 2;
+          const px = xPositions[pt.c] + colWidths[pt.c] / 2;
+          const py = yPositions[pt.r] + rowHeights[pt.r] / 2;
           if (idx === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         });
@@ -432,8 +920,8 @@
         ctx.lineJoin = 'round';
         ctx.beginPath();
         state.playerPath.forEach((pt, idx) => {
-          const px = pt.x * sz + sz / 2;
-          const py = pt.y * sz + sz / 2;
+          const px = xPositions[pt.x] + colWidths[pt.x] / 2;
+          const py = yPositions[pt.y] + rowHeights[pt.y] / 2;
           if (idx === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         });
@@ -443,30 +931,40 @@
       // Draw Generator Head Highlight
       if (highlightCell) {
         ctx.fillStyle = theme.current;
-        ctx.fillRect(highlightCell.c * sz + 1, highlightCell.r * sz + 1, sz - 2, sz - 2);
+        const x = xPositions[highlightCell.c];
+        const y = yPositions[highlightCell.r];
+        ctx.fillRect(x + 1, y + 1, colWidths[highlightCell.c] - 2, rowHeights[highlightCell.r] - 2);
       }
 
       // Draw Start & Goal Markers
-      const pad = Math.max(3, sz * 0.2);
-      // Start Marker (Top-Left)
+      const endpoints = getMazeEndpoints();
+      const startX = xPositions[endpoints.start.x];
+      const startY = yPositions[endpoints.start.y];
+      const startWidth = colWidths[endpoints.start.x];
+      const startHeight = rowHeights[endpoints.start.y];
+      const startPad = Math.min(startWidth, startHeight) * 0.2;
       ctx.fillStyle = theme.start;
       ctx.beginPath();
-      ctx.roundRect(pad, pad, sz - pad * 2, sz - pad * 2, sz * 0.25);
+      ctx.roundRect(startX + startPad, startY + startPad,
+        startWidth - startPad * 2, startHeight - startPad * 2, Math.min(startWidth, startHeight) * 0.25);
       ctx.fill();
 
-      // Goal Marker (Bottom-Right)
-      const goalX = (state.cols - 1) * sz + pad;
-      const goalY = (state.rows - 1) * sz + pad;
+      const goalX = xPositions[endpoints.end.x];
+      const goalY = yPositions[endpoints.end.y];
+      const goalWidth = colWidths[endpoints.end.x];
+      const goalHeight = rowHeights[endpoints.end.y];
+      const goalPad = Math.min(goalWidth, goalHeight) * 0.2;
       ctx.fillStyle = theme.end;
       ctx.beginPath();
-      ctx.roundRect(goalX, goalY, sz - pad * 2, sz - pad * 2, sz * 0.25);
+      ctx.roundRect(goalX + goalPad, goalY + goalPad,
+        goalWidth - goalPad * 2, goalHeight - goalPad * 2, Math.min(goalWidth, goalHeight) * 0.25);
       ctx.fill();
 
       // Draw Player Token
       if (state.isPlaying) {
-        const px = state.playerPos.x * sz + sz / 2;
-        const py = state.playerPos.y * sz + sz / 2;
-        const radius = (sz / 2) * 0.65;
+        const px = xPositions[state.playerPos.x] + colWidths[state.playerPos.x] / 2;
+        const py = yPositions[state.playerPos.y] + rowHeights[state.playerPos.y] / 2;
+        const radius = Math.min(colWidths[state.playerPos.x], rowHeights[state.playerPos.y]) * 0.325;
 
         // Player Outer Glow / Ring
         ctx.save();
@@ -486,44 +984,44 @@
       }
 
       // Draw Walls (Lines)
-      ctx.strokeStyle = theme.wallStroke;
-      ctx.lineWidth = Math.max(1.5, Math.floor(sz * 0.12));
-      ctx.lineCap = 'square';
-      ctx.beginPath();
+      if (state.algo !== 'growing') {
+        ctx.strokeStyle = theme.wallStroke;
+        ctx.lineWidth = Math.max(1, Math.floor(sz * 0.12));
+        ctx.lineCap = 'square';
+        ctx.beginPath();
 
-      for (let r = 0; r < state.rows; r++) {
-        for (let c = 0; c < state.cols; c++) {
-          const cell = state.grid[r][c];
-          const x = c * sz;
-          const y = r * sz;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const cell = state.grid[r][c];
+            const x = xPositions[c];
+            const y = yPositions[r];
+            const right = xPositions[c + 1];
+            const bottom = yPositions[r + 1];
 
-          // Top wall
-          if (cell.walls[0]) {
-            ctx.moveTo(x, y);
-            ctx.lineTo(x + sz, y);
-          }
-          // Right wall
-          if (cell.walls[1]) {
-            ctx.moveTo(x + sz, y);
-            ctx.lineTo(x + sz, y + sz);
-          }
-          // Bottom wall
-          if (cell.walls[2]) {
-            ctx.moveTo(x + sz, y + sz);
-            ctx.lineTo(x, y + sz);
-          }
-          // Left wall
-          if (cell.walls[3]) {
-            ctx.moveTo(x, y + sz);
-            ctx.lineTo(x, y);
+            if (cell.walls[0]) {
+              ctx.moveTo(x, y);
+              ctx.lineTo(right, y);
+            }
+            if (cell.walls[1]) {
+              ctx.moveTo(right, y);
+              ctx.lineTo(right, bottom);
+            }
+            if (cell.walls[2]) {
+              ctx.moveTo(right, bottom);
+              ctx.lineTo(x, bottom);
+            }
+            if (cell.walls[3]) {
+              ctx.moveTo(x, bottom);
+              ctx.lineTo(x, y);
+            }
           }
         }
+        ctx.stroke();
       }
-      ctx.stroke();
     }
 
     // --- Generation Execution Coordinator ---
-    function generateMaze() {
+    function generateMaze(options = {}) {
       if (state.animationTimer) {
         cancelAnimationFrame(state.animationTimer);
         state.animationTimer = null;
@@ -532,20 +1030,29 @@
       // Reset Player & Solver
       state.isGenerating = true;
       state.solutionPath = [];
-      state.playerPos = { x: 0, y: 0 };
-      state.playerPath = [{ x: 0, y: 0 }];
+      state.currentSeed = Number.isInteger(options?.seed)
+        ? options.seed >>> 0
+        : createRandomSeed();
+      state.random = createSeededRandom(state.currentSeed);
+      currentSeedValue.textContent = String(state.currentSeed);
+      updateGridDimensions();
+      const endpoints = getMazeEndpoints();
+      startLegend.textContent = `Start (${endpoints.start.x},${endpoints.start.y})`;
+      state.playerPos = { ...endpoints.start };
+      state.playerPath = [{ ...endpoints.start }];
       state.playerMoves = 0;
       playerMoveCount.textContent = '0';
       winModal.classList.add('hidden');
 
       // Initialize brand new grid
-      state.grid = initGrid(state.cols, state.rows);
+      state.grid = initGrid(state.gridCols, state.gridRows);
 
       // Setup algorithm generator
       let generator;
       if (state.algo === 'dfs') generator = generateDFS();
       else if (state.algo === 'kruskal') generator = generateKruskal();
       else if (state.algo === 'prim') generator = generatePrim();
+      else if (state.algo === 'growing') generator = generateGrowingHall();
 
       updateStatus("Generating maze...", "bg-indigo-400");
 
@@ -560,6 +1067,7 @@
       } else {
         // Determine batching based on speed setting
         // Level 1 = 1 step per frame, Level 5 = 120 steps per frame
+        // Batch work between frames to trade animation detail for generation speed.
         const speedBatches = [1, 4, 15, 40, 140];
         const batchSize = speedBatches[state.speedLevel - 1] || 15;
 
@@ -573,7 +1081,9 @@
             }
             lastYield = nextVal.value;
           }
-          draw(lastYield ? lastYield.current : null);
+          draw(lastYield
+            ? (state.algo === 'growing' ? lastYield.heads : lastYield.current)
+            : null);
           state.animationTimer = requestAnimationFrame(step);
         }
         state.animationTimer = requestAnimationFrame(step);
@@ -586,6 +1096,7 @@
       statTime.textContent = `${elapsed}s`;
 
       // Solve path for display & stats
+      // Cache the shortest route for the route overlay and path-length statistic.
       state.solutionPath = solveBFS();
       statSteps.textContent = state.solutionPath.length > 0 ? state.solutionPath.length : 'N/A';
       statCells.textContent = state.cols * state.rows;
@@ -631,7 +1142,8 @@
         draw();
 
         // Check if reached goal
-        if (state.playerPos.x === state.cols - 1 && state.playerPos.y === state.rows - 1) {
+        const endpoints = getMazeEndpoints();
+        if (state.playerPos.x === endpoints.end.x && state.playerPos.y === endpoints.end.y) {
           handleWin();
         }
       }
@@ -665,73 +1177,163 @@
     }
 
     function resetPlayerPosition() {
-      state.playerPos = { x: 0, y: 0 };
-      state.playerPath = [{ x: 0, y: 0 }];
+      const endpoints = getMazeEndpoints();
+      state.playerPos = { ...endpoints.start };
+      state.playerPath = [{ ...endpoints.start }];
       state.playerMoves = 0;
       playerMoveCount.textContent = '0';
       winModal.classList.add('hidden');
       draw();
     }
 
+    function renderGrowingSvg(highlightCells = null) {
+      const svgDocument = new DOMParser().parseFromString(generateSvgString(highlightCells), 'image/svg+xml');
+      const root = svgDocument.documentElement;
+      if (root.localName !== 'svg' || svgDocument.querySelector('parsererror')) {
+        throw new Error('Could not render the Growing Hall maze as SVG.');
+      }
+      mazeSvg.setAttribute('viewBox', root.getAttribute('viewBox'));
+      mazeSvg.setAttribute('width', root.getAttribute('width'));
+      mazeSvg.setAttribute('height', root.getAttribute('height'));
+      mazeSvg.replaceChildren(...Array.from(root.childNodes, node => document.importNode(node, true)));
+    }
+
     // --- SVG Vector Export Generator ---
-    function generateSvgString() {
+    function generateSvgString(highlightCells = null) {
       const theme = THEMES[state.theme];
       const sz = state.cellSize;
-      const w = state.cols * sz;
-      const h = state.rows * sz;
-      const strokeW = Math.max(1.5, Math.floor(sz * 0.12));
+      const metrics = getGridMetrics();
+      const { cols, rows, colWidths, rowHeights, xPositions, yPositions } = metrics;
+      const w = metrics.width;
+      const h = metrics.height;
+      const strokeW = Math.max(1, Math.floor(sz * 0.12));
 
       let svg = `<?xml version="1.0" encoding="UTF-8"?>\n`;
       svg += `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">\n`;
       svg += `  <rect width="100%" height="100%" fill="${theme.bg}"/>\n`;
 
-      // Visited cell backgrounds
-      svg += `  <g id="cells" fill="${theme.visited}">\n`;
-      for (let r = 0; r < state.rows; r++) {
-        for (let c = 0; c < state.cols; c++) {
-          if (state.grid[r][c].visited) {
-            svg += `    <rect x="${c * sz}" y="${r * sz}" width="${sz}" height="${sz}"/>\n`;
+      if (state.algo === 'growing') {
+        // Thick SVG strokes represent alternating wall cells without drawing wall rectangles.
+        svg += `  <g id="walls" fill="none" stroke="${theme.wallStroke}" stroke-linecap="butt">\n`;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            if (state.grid[r][c].visited) continue;
+            if (c % 2 === 0) {
+              const centerX = xPositions[c] + colWidths[c] / 2;
+              svg += `    <line x1="${centerX}" y1="${yPositions[r]}" x2="${centerX}" y2="${yPositions[r + 1]}" stroke-width="${colWidths[c]}"/>\n`;
+            }
+            if (r % 2 === 0) {
+              const centerY = yPositions[r] + rowHeights[r] / 2;
+              svg += `    <line x1="${xPositions[c]}" y1="${centerY}" x2="${xPositions[c + 1]}" y2="${centerY}" stroke-width="${rowHeights[r]}"/>\n`;
+            }
           }
         }
+        svg += `  </g>\n`;
       }
-      svg += `  </g>\n`;
 
       // Solution path
       if (state.showSolution && state.solutionPath.length > 0) {
-        const points = state.solutionPath.map(pt => `${pt.c * sz + sz / 2},${pt.r * sz + sz / 2}`).join(' ');
+        const points = state.solutionPath.map(pt =>
+          `${xPositions[pt.c] + colWidths[pt.c] / 2},${yPositions[pt.r] + rowHeights[pt.r] / 2}`
+        ).join(' ');
         svg += `  <polyline points="${points}" fill="none" stroke="${theme.solution}" stroke-width="${Math.max(3, sz * 0.28)}" stroke-linecap="round" stroke-linejoin="round"/>\n`;
       }
 
-      // Start and End nodes
-      const pad = Math.max(3, sz * 0.2);
-      svg += `  <rect x="${pad}" y="${pad}" width="${sz - pad * 2}" height="${sz - pad * 2}" rx="${sz * 0.25}" fill="${theme.start}"/>\n`;
-      svg += `  <rect x="${(state.cols - 1) * sz + pad}" y="${(state.rows - 1) * sz + pad}" width="${sz - pad * 2}" height="${sz - pad * 2}" rx="${sz * 0.25}" fill="${theme.end}"/>\n`;
+      if (state.playerPath.length > 1) {
+        const points = state.playerPath.map(pt =>
+          `${xPositions[pt.x] + colWidths[pt.x] / 2},${yPositions[pt.y] + rowHeights[pt.y] / 2}`
+        ).join(' ');
+        svg += `  <polyline points="${points}" fill="none" stroke="${theme.playerTrail}" stroke-width="${Math.max(2, sz * 0.22)}" stroke-linecap="round" stroke-linejoin="round"/>\n`;
+      }
 
-      // Wall segments
-      svg += `  <g id="walls" stroke="${theme.wallStroke}" stroke-width="${strokeW}" stroke-linecap="square">\n`;
-      for (let r = 0; r < state.rows; r++) {
-        for (let c = 0; c < state.cols; c++) {
-          const cell = state.grid[r][c];
-          const x = c * sz;
-          const y = r * sz;
-          if (cell.walls[0]) svg += `    <line x1="${x}" y1="${y}" x2="${x + sz}" y2="${y}"/>\n`;
-          if (cell.walls[1]) svg += `    <line x1="${x + sz}" y1="${y}" x2="${x + sz}" y2="${y + sz}"/>\n`;
-          if (cell.walls[2]) svg += `    <line x1="${x + sz}" y1="${y + sz}" x2="${x}" y2="${y + sz}"/>\n`;
-          if (cell.walls[3]) svg += `    <line x1="${x}" y1="${y + sz}" x2="${x}" y2="${y}"/>\n`;
+      if (highlightCells) {
+        const heads = Array.isArray(highlightCells) ? highlightCells : [highlightCells];
+        for (const head of heads) {
+          const x = xPositions[head.c] + colWidths[head.c] / 2;
+          const y = yPositions[head.r] + rowHeights[head.r] / 2;
+          svg += `  <circle cx="${x}" cy="${y}" r="${Math.max(1, Math.min(colWidths[head.c], rowHeights[head.r]) / 2)}" fill="${theme.current}"/>\n`;
         }
       }
-      svg += `  </g>\n`;
+
+      // Start and End nodes
+      const endpoints = getMazeEndpoints();
+      const startWidth = colWidths[endpoints.start.x];
+      const startHeight = rowHeights[endpoints.start.y];
+      const startPad = Math.min(startWidth, startHeight) * 0.2;
+      if (state.algo === 'growing') {
+        svg += `  <circle cx="${xPositions[endpoints.start.x] + startWidth / 2}" cy="${yPositions[endpoints.start.y] + startHeight / 2}" r="${Math.min(startWidth, startHeight) * 0.35}" fill="${theme.start}"/>\n`;
+      } else {
+        svg += `  <rect x="${xPositions[endpoints.start.x] + startPad}" y="${yPositions[endpoints.start.y] + startPad}" width="${startWidth - startPad * 2}" height="${startHeight - startPad * 2}" rx="${Math.min(startWidth, startHeight) * 0.25}" fill="${theme.start}"/>\n`;
+      }
+      const endWidth = colWidths[endpoints.end.x];
+      const endHeight = rowHeights[endpoints.end.y];
+      const endPad = Math.min(endWidth, endHeight) * 0.2;
+      if (state.algo === 'growing') {
+        svg += `  <circle cx="${xPositions[endpoints.end.x] + endWidth / 2}" cy="${yPositions[endpoints.end.y] + endHeight / 2}" r="${Math.min(endWidth, endHeight) * 0.35}" fill="${theme.end}"/>\n`;
+      } else {
+        svg += `  <rect x="${xPositions[endpoints.end.x] + endPad}" y="${yPositions[endpoints.end.y] + endPad}" width="${endWidth - endPad * 2}" height="${endHeight - endPad * 2}" rx="${Math.min(endWidth, endHeight) * 0.25}" fill="${theme.end}"/>\n`;
+      }
+
+      if (state.isPlaying) {
+        const x = xPositions[state.playerPos.x] + colWidths[state.playerPos.x] / 2;
+        const y = yPositions[state.playerPos.y] + rowHeights[state.playerPos.y] / 2;
+        const radius = Math.min(colWidths[state.playerPos.x], rowHeights[state.playerPos.y]) * 0.325;
+        svg += `  <circle cx="${x}" cy="${y}" r="${radius * 1.35}" fill="${theme.player}33"/>\n`;
+        svg += `  <circle cx="${x}" cy="${y}" r="${radius}" fill="${theme.player}"/>\n`;
+      }
+
+      // Wall segments
+      if (state.algo !== 'growing') {
+        svg += `  <g id="walls" stroke="${theme.wallStroke}" stroke-width="${strokeW}" stroke-linecap="square">\n`;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const cell = state.grid[r][c];
+            const x = xPositions[c];
+            const y = yPositions[r];
+            const right = xPositions[c + 1];
+            const bottom = yPositions[r + 1];
+            if (cell.walls[0]) svg += `    <line x1="${x}" y1="${y}" x2="${right}" y2="${y}"/>\n`;
+            if (cell.walls[1]) svg += `    <line x1="${right}" y1="${y}" x2="${right}" y2="${bottom}"/>\n`;
+            if (cell.walls[2]) svg += `    <line x1="${right}" y1="${bottom}" x2="${x}" y2="${bottom}"/>\n`;
+            if (cell.walls[3]) svg += `    <line x1="${x}" y1="${bottom}" x2="${x}" y2="${y}"/>\n`;
+          }
+        }
+        svg += `  </g>\n`;
+      }
       svg += `</svg>`;
 
       return svg;
     }
 
     // --- Export Functions ---
-    function exportPNG() {
+    async function exportPNG() {
       try {
         const link = document.createElement('a');
         link.download = `maze-${state.cols}x${state.rows}-${state.algo}.png`;
-        link.href = canvas.toDataURL('image/png');
+        if (state.algo === 'growing') {
+          // Rasterize the SVG renderer so PNG exports match the on-screen Growing Hall maze.
+          const metrics = getGridMetrics();
+          const svgUrl = URL.createObjectURL(new Blob([generateSvgString()], {
+            type: 'image/svg+xml;charset=utf-8'
+          }));
+          try {
+            const image = new Image();
+            await new Promise((resolve, reject) => {
+              image.onload = resolve;
+              image.onerror = () => reject(new Error('Could not rasterize the maze SVG.'));
+              image.src = svgUrl;
+            });
+            const exportCanvas = document.createElement('canvas');
+            exportCanvas.width = metrics.width;
+            exportCanvas.height = metrics.height;
+            exportCanvas.getContext('2d').drawImage(image, 0, 0);
+            link.href = exportCanvas.toDataURL('image/png');
+          } finally {
+            URL.revokeObjectURL(svgUrl);
+          }
+        } else {
+          link.href = canvas.toDataURL('image/png');
+        }
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
@@ -777,18 +1379,212 @@
     const algoDescriptions = {
       dfs: "Recursive Backtracking: Yields deep paths with high branching complexity and long corridors.",
       kruskal: "Randomized Kruskal's: Minimal spanning tree structure with a uniform, branchy texture.",
-      prim: "Randomized Prim's: Radiates outward with multiple short dead-ends and a maze-like dense spread."
+      prim: "Randomized Prim's: Radiates outward with multiple short dead-ends and a maze-like dense spread.",
+      growing: "Growing Hall: Extrudes halls from two ends using weighted forward, turn, tee, cross, and dead-end choices."
     };
+
+    const savedMazesKey = 'labyrinthStudio.savedMazes.v1';
+
+    function readSavedMazes() {
+      // Parse and validate browser storage at each operation so corrupt data is reported.
+      const saved = localStorage.getItem(savedMazesKey);
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      if (!Array.isArray(parsed)) throw new Error('Saved mazes data is invalid.');
+      return parsed;
+    }
+
+    function refreshSavedMazes() {
+      const entries = readSavedMazes();
+      const selectedId = savedMazeSelect.value;
+      savedMazeSelect.replaceChildren();
+      if (entries.length === 0) {
+        const option = document.createElement('option');
+        option.value = '';
+        option.textContent = 'No saved mazes';
+        savedMazeSelect.append(option);
+      } else {
+        for (const entry of entries) {
+          if (!entry || typeof entry.id !== 'string' || typeof entry.name !== 'string' ||
+              !entry.settings || !Number.isInteger(entry.seed)) {
+            throw new Error('A saved maze entry is invalid. Delete the damaged browser storage entry to continue.');
+          }
+          const option = document.createElement('option');
+          option.value = entry.id;
+          option.textContent = `${entry.name} · ${entry.settings.algo} · seed ${entry.seed}`;
+          savedMazeSelect.append(option);
+        }
+        if (entries.some(entry => entry.id === selectedId)) savedMazeSelect.value = selectedId;
+      }
+      const hasSelection = entries.some(entry => entry.id === savedMazeSelect.value);
+      loadMazeBtn.disabled = !hasSelection;
+      deleteMazeBtn.disabled = !hasSelection;
+    }
+
+    function getCurrentMazeSettings() {
+      // Store every generation-affecting option needed to reproduce this seed's maze.
+      return {
+        cols: state.cols,
+        rows: state.rows,
+        cellSize: state.cellSize,
+        algo: state.algo,
+        theme: state.theme,
+        animated: state.animated,
+        speedLevel: state.speedLevel,
+        growingWeights: { ...state.growingWeights },
+        minimumPathLength: state.minimumPathLength,
+        allowOrphans: state.allowOrphans,
+        showSolution: state.showSolution
+      };
+    }
+
+    function selectAlgorithm(algo) {
+      state.algo = algo;
+      document.querySelectorAll('.algo-btn').forEach(btn => {
+        const selected = btn.getAttribute('data-algo') === algo;
+        btn.className = selected
+          ? 'algo-btn px-2.5 py-2 rounded-xl text-xs font-semibold border transition text-center bg-indigo-600/20 text-indigo-300 border-indigo-500/50'
+          : 'algo-btn px-2.5 py-2 rounded-xl text-xs font-semibold border transition text-center bg-slate-800/80 text-slate-300 border-slate-700/60 hover:border-slate-600';
+      });
+      algoDescription.textContent = algoDescriptions[algo];
+      document.getElementById('growingHallControls').classList.toggle('hidden', algo !== 'growing');
+    }
+
+    function selectTheme(theme) {
+      state.theme = theme;
+      document.querySelectorAll('.theme-btn').forEach(btn => {
+        const selected = btn.getAttribute('data-theme') === theme;
+        btn.classList.toggle('border-indigo-500/50', selected);
+        btn.classList.toggle('bg-slate-800/80', selected);
+        btn.classList.toggle('border-slate-700/60', !selected);
+        btn.classList.toggle('bg-slate-800/40', !selected);
+      });
+    }
+
+    function applySavedMaze(entry) {
+      // Reject malformed entries before changing controls or rendering state.
+      const settings = entry.settings;
+      if (!['dfs', 'kruskal', 'prim', 'growing'].includes(settings.algo) ||
+          !['neon', 'classic', 'forest', 'blueprint'].includes(settings.theme) ||
+          !Number.isInteger(settings.cols) || !Number.isInteger(settings.rows) ||
+          !Number.isInteger(settings.cellSize) || !Number.isInteger(settings.speedLevel) ||
+          !settings.growingWeights || typeof settings.growingWeights !== 'object') {
+        throw new Error('This saved maze has invalid settings and cannot be loaded.');
+      }
+      state.cols = settings.cols;
+      state.rows = settings.rows;
+      state.cellSize = settings.cellSize;
+      state.animated = Boolean(settings.animated);
+      state.speedLevel = settings.speedLevel;
+      state.growingWeights = { ...settings.growingWeights };
+      state.minimumPathLength = settings.minimumPathLength;
+      state.allowOrphans = Boolean(settings.allowOrphans);
+      state.showSolution = Boolean(settings.showSolution);
+
+      colsInput.value = String(state.cols);
+      rowsInput.value = String(state.rows);
+      cellSizeInput.value = String(state.cellSize);
+      speedInput.value = String(state.speedLevel);
+      animateToggle.checked = state.animated;
+      colsVal.textContent = String(state.cols);
+      rowsVal.textContent = String(state.rows);
+      cellSizeVal.textContent = `${state.cellSize}px`;
+      gridDimensionsLabel.textContent = `${state.cols} × ${state.rows}`;
+      speedLabel.textContent = ['Slow', 'Normal', 'Fast', 'Super', 'Instant-Sync'][state.speedLevel - 1];
+      speedControlGroup.style.opacity = state.animated ? '1' : '0.4';
+      speedControlGroup.style.pointerEvents = state.animated ? 'auto' : 'none';
+
+      selectAlgorithm(settings.algo);
+      selectTheme(settings.theme);
+      probabilityInputs.forEach(([inputId, stateKey, valueId]) => {
+        const value = state.growingWeights[stateKey];
+        document.getElementById(inputId).value = String(value);
+        document.getElementById(valueId).textContent = String(value);
+      });
+      updateGrowingProbabilityTotal();
+      minimumPathInput.value = String(state.minimumPathLength);
+      minimumPathVal.textContent = String(state.minimumPathLength);
+      allowOrphansInput.checked = state.allowOrphans;
+      solutionBtnText.textContent = state.showSolution ? 'Hide Route' : 'Show Route';
+      toggleSolutionBtn.classList.toggle('bg-amber-500/20', state.showSolution);
+      toggleSolutionBtn.classList.toggle('border-amber-500/40', state.showSolution);
+      generateMaze({ seed: entry.seed });
+    }
+
+    saveMazeBtn.addEventListener('click', () => {
+      if (state.isGenerating || !Number.isInteger(state.currentSeed)) {
+        showToast('Wait for the current maze to finish generating before saving.', true);
+        return;
+      }
+      const name = mazeNameInput.value.trim() || `Maze ${state.currentSeed}`;
+      try {
+        const entries = readSavedMazes();
+        entries.push({
+          id: `${Date.now()}-${state.currentSeed}`,
+          name,
+          seed: state.currentSeed,
+          settings: getCurrentMazeSettings(),
+          savedAt: new Date().toISOString()
+        });
+        localStorage.setItem(savedMazesKey, JSON.stringify(entries));
+        refreshSavedMazes();
+        savedMazeSelect.value = entries[entries.length - 1].id;
+        refreshSavedMazes();
+        mazeNameInput.value = '';
+        showToast(`Saved "${name}" to this browser.`);
+      } catch (error) {
+        showToast(`Could not save maze: ${error.message}`, true);
+      }
+    });
+
+    savedMazeSelect.addEventListener('change', () => {
+      const hasSelection = Boolean(savedMazeSelect.value);
+      loadMazeBtn.disabled = !hasSelection;
+      deleteMazeBtn.disabled = !hasSelection;
+    });
+
+    loadMazeBtn.addEventListener('click', () => {
+      try {
+        const entry = readSavedMazes().find(maze => maze.id === savedMazeSelect.value);
+        if (!entry) {
+          showToast('Select a saved maze to load.', true);
+          refreshSavedMazes();
+          return;
+        }
+        applySavedMaze(entry);
+        showToast(`Loaded "${entry.name}".`);
+      } catch (error) {
+        showToast(`Could not load maze: ${error.message}`, true);
+      }
+    });
+
+    deleteMazeBtn.addEventListener('click', () => {
+      try {
+        const selectedId = savedMazeSelect.value;
+        const entries = readSavedMazes();
+        const remaining = entries.filter(entry => entry.id !== selectedId);
+        if (remaining.length === entries.length) {
+          showToast('Select a saved maze to delete.', true);
+          refreshSavedMazes();
+          return;
+        }
+        localStorage.setItem(savedMazesKey, JSON.stringify(remaining));
+        refreshSavedMazes();
+        showToast('Saved maze deleted.');
+      } catch (error) {
+        showToast(`Could not delete maze: ${error.message}`, true);
+      }
+    });
+
+    try {
+      refreshSavedMazes();
+    } catch (error) {
+      showToast(`Could not read saved mazes: ${error.message}`, true);
+    }
 
     document.querySelectorAll('.algo-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
-        document.querySelectorAll('.algo-btn').forEach(b => {
-          b.className = 'algo-btn px-2.5 py-2 rounded-xl text-xs font-semibold border transition text-center bg-slate-800/80 text-slate-300 border-slate-700/60 hover:border-slate-600';
-        });
-        const target = e.currentTarget;
-        target.className = 'algo-btn px-2.5 py-2 rounded-xl text-xs font-semibold border transition text-center bg-indigo-600/20 text-indigo-300 border-indigo-500/50';
-        state.algo = target.getAttribute('data-algo');
-        algoDescription.textContent = algoDescriptions[state.algo];
+        selectAlgorithm(e.currentTarget.getAttribute('data-algo'));
         generateMaze();
       });
     });
@@ -796,14 +1592,7 @@
     // Theme Selection
     document.querySelectorAll('.theme-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
-        document.querySelectorAll('.theme-btn').forEach(b => {
-          b.classList.remove('border-indigo-500/50', 'bg-slate-800/80');
-          b.classList.add('border-slate-700/60', 'bg-slate-800/40');
-        });
-        const target = e.currentTarget;
-        target.classList.add('border-indigo-500/50', 'bg-slate-800/80');
-        target.classList.remove('border-slate-700/60', 'bg-slate-800/40');
-        state.theme = target.getAttribute('data-theme');
+        selectTheme(e.currentTarget.getAttribute('data-theme'));
         draw();
       });
     });
@@ -845,6 +1634,54 @@
       speedLabel.textContent = speedLabels[state.speedLevel - 1];
     });
 
+    // Growing Hall probability and path parameters
+    const probabilityInputs = [
+      ['probForward', 'forward', 'probForwardVal'],
+      ['probLeft', 'left', 'probLeftVal'],
+      ['probRight', 'right', 'probRightVal'],
+      ['probTeeRight', 'teeRight', 'probTeeRightVal'],
+      ['probTeeLeft', 'teeLeft', 'probTeeLeftVal'],
+      ['probTee', 'tee', 'probTeeVal'],
+      ['probCross', 'cross', 'probCrossVal'],
+      ['probDead', 'dead', 'probDeadVal']
+    ];
+
+    function updateGrowingProbabilityTotal() {
+      const total = Object.values(state.growingWeights).reduce((sum, value) => sum + value, 0);
+      document.getElementById('growingProbabilityTotal').textContent = `${total} total`;
+    }
+
+    probabilityInputs.forEach(([inputId, stateKey, valueId]) => {
+      const input = document.getElementById(inputId);
+      input.addEventListener('input', (e) => {
+        const value = parseInt(e.target.value);
+        state.growingWeights[stateKey] = value;
+        document.getElementById(valueId).textContent = value;
+        updateGrowingProbabilityTotal();
+      });
+      input.addEventListener('change', () => {
+        if (state.algo === 'growing') generateMaze();
+      });
+    });
+
+    const minimumPathInput = document.getElementById('minimumPathInput');
+    const minimumPathVal = document.getElementById('minimumPathVal');
+    minimumPathInput.addEventListener('input', (e) => {
+      state.minimumPathLength = parseInt(e.target.value);
+      minimumPathVal.textContent = e.target.value;
+    });
+    minimumPathInput.addEventListener('change', () => {
+      if (state.algo === 'growing') generateMaze();
+    });
+
+    const allowOrphansInput = document.getElementById('allowOrphansInput');
+    allowOrphansInput.addEventListener('change', (e) => {
+      state.allowOrphans = e.target.checked;
+      if (state.algo === 'growing') generateMaze();
+    });
+
+    document.getElementById('growingHallControls').classList.add('hidden');
+
     // Actions
     quickRegenBtn.addEventListener('click', generateMaze);
     regenerateSeedBtn.addEventListener('click', generateMaze);
@@ -879,6 +1716,18 @@
       state.theme = 'neon';
       state.animated = true;
       state.speedLevel = 4;
+      state.growingWeights = {
+        forward: 10,
+        left: 2,
+        right: 1,
+        teeRight: 1,
+        teeLeft: 1,
+        tee: 1,
+        cross: 1,
+        dead: 1
+      };
+      state.minimumPathLength = 100;
+      state.allowOrphans = false;
       colsInput.value = 25;
       rowsInput.value = 25;
       cellSizeInput.value = 20;
@@ -889,6 +1738,30 @@
       cellSizeVal.textContent = '20px';
       gridDimensionsLabel.textContent = '25 × 25';
       speedLabel.textContent = 'Fast';
+      minimumPathInput.value = 100;
+      minimumPathVal.textContent = '100';
+      allowOrphansInput.checked = false;
+      probabilityInputs.forEach(([inputId, stateKey, valueId]) => {
+        const input = document.getElementById(inputId);
+        input.value = state.growingWeights[stateKey];
+        document.getElementById(valueId).textContent = state.growingWeights[stateKey];
+      });
+      updateGrowingProbabilityTotal();
+      document.querySelectorAll('.algo-btn').forEach(btn => {
+        const isDfs = btn.getAttribute('data-algo') === 'dfs';
+        btn.className = isDfs
+          ? 'algo-btn px-2.5 py-2 rounded-xl text-xs font-semibold border transition text-center bg-indigo-600/20 text-indigo-300 border-indigo-500/50'
+          : 'algo-btn px-2.5 py-2 rounded-xl text-xs font-semibold border transition text-center bg-slate-800/80 text-slate-300 border-slate-700/60 hover:border-slate-600';
+      });
+      document.querySelectorAll('.theme-btn').forEach(btn => {
+        const isNeon = btn.getAttribute('data-theme') === 'neon';
+        btn.classList.toggle('border-indigo-500/50', isNeon);
+        btn.classList.toggle('bg-slate-800/80', isNeon);
+        btn.classList.toggle('border-slate-700/60', !isNeon);
+        btn.classList.toggle('bg-slate-800/40', !isNeon);
+      });
+      document.getElementById('growingHallControls').classList.add('hidden');
+      algoDescription.textContent = algoDescriptions.dfs;
       generateMaze();
     });
 
